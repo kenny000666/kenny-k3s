@@ -1,0 +1,175 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: google-workspace-mcp
+  namespace: ai-mcp
+  labels:
+    app: google-workspace-mcp
+    component: mcp-server
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: google-workspace-mcp
+  template:
+    metadata:
+      labels:
+        app: google-workspace-mcp
+        component: mcp-server
+    spec:
+      securityContext:
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        fsGroupChangePolicy: OnRootMismatch
+      # Same class as every other MCP server in this namespace. Without it this
+      # pod cannot be scheduled at all: "0/14 nodes are available: 2 Insufficient
+      # cpu, 4 Insufficient memory, 8 node(s) had untolerated taint(s)", and
+      # preemption reports "No preemption victims found for incoming pod" because
+      # a zero-priority pod may not preempt anything. The other six MCP servers
+      # already carry this class; this one was the only omission, which is why it
+      # was the only one stuck Pending.
+      priorityClassName: ai-critical
+      affinity:
+        nodeAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              preference:
+                matchExpressions:
+                  - key: kubernetes.io/arch
+                    operator: In
+                    values:
+                      - amd64
+          requiredDuringSchedulingIgnoredDuringExecution:
+            nodeSelectorTerms:
+              - matchExpressions:
+                  - key: kubernetes.io/arch
+                    operator: In
+                    values:
+                      - amd64
+                      - arm64
+                  # INTERIM: piserver2's containerd is wedged - sandbox and
+                  # container names stay reserved, so containers either fail to
+                  # create or start and never listen ("connect: connection
+                  # refused", then SIGKILL exit 137 from the liveness probe).
+                  # This pod cannot start there. Remove once the node's runtime
+                  # is repaired.
+                  - key: kubernetes.io/hostname
+                    operator: NotIn
+                    values: ["piserver2"]
+      volumes:
+        - name: store-creds
+          emptyDir: {}
+        - name: seed
+          configMap:
+            name: google-workspace-mcp-seed
+            defaultMode: 0555
+      initContainers:
+        - name: seed-creds
+          image: ghcr.io/taylorwilsdon/google_workspace_mcp@sha256:16f220d5da90dcce94c34e2410ee6b403d6b2f595c0c4e4c3acdc17b2588e41d
+          imagePullPolicy: IfNotPresent
+          command:
+            - /app/.venv/bin/python
+            - /opt/seed/seed_creds.py
+          env:
+            - name: WORKSPACE_MCP_CREDENTIALS_DIR
+              value: /app/store_creds
+            - name: GOOGLE_USER_EMAIL
+              valueFrom:
+                secretKeyRef:
+                  name: google-workspace-oauth
+                  key: user_email
+            - name: GOOGLE_OAUTH_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: google-workspace-oauth
+                  key: client_id
+            - name: GOOGLE_OAUTH_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: google-workspace-oauth
+                  key: client_secret
+            - name: GOOGLE_REFRESH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: google-workspace-oauth
+                  key: refresh_token
+          volumeMounts:
+            - name: store-creds
+              mountPath: /app/store_creds
+            - name: seed
+              mountPath: /opt/seed
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+      containers:
+        - name: google-workspace-mcp
+          image: ghcr.io/taylorwilsdon/google_workspace_mcp@sha256:16f220d5da90dcce94c34e2410ee6b403d6b2f595c0c4e4c3acdc17b2588e41d
+          imagePullPolicy: IfNotPresent
+          # The image default CMD lacks --read-only and --single-user, so this
+          # override is required.
+          command:
+            - /bin/sh
+            - -c
+            - exec /app/.venv/bin/python main.py --transport streamable-http --single-user --read-only --tool-tier extended --tools gmail calendar tasks
+          ports:
+            - containerPort: 8000
+              name: http
+              protocol: TCP
+          env:
+            - name: WORKSPACE_MCP_PORT
+              value: "8000"
+            - name: WORKSPACE_MCP_HOST
+              value: "0.0.0.0"
+            - name: WORKSPACE_MCP_CREDENTIALS_DIR
+              value: /app/store_creds
+            - name: WORKSPACE_MCP_ALLOWED_HOSTS
+              value: "google-workspace-mcp,google-workspace-mcp.ai-mcp.svc.cluster.local"
+            - name: GOOGLE_OAUTH_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: google-workspace-oauth
+                  key: client_id
+            - name: GOOGLE_OAUTH_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: google-workspace-oauth
+                  key: client_secret
+          readinessProbe:
+            exec:
+              command:
+                - /app/.venv/bin/python
+                - -c
+                - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status == 200 else 1)"
+            initialDelaySeconds: 15
+            periodSeconds: 30
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command:
+                - /app/.venv/bin/python
+                - -c
+                - "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=3).status == 200 else 1)"
+            initialDelaySeconds: 60
+            periodSeconds: 60
+            timeoutSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 1
+              memory: 1Gi
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: store-creds
+              mountPath: /app/store_creds

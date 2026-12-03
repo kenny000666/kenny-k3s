@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: google-workspace-mcp
+  namespace: ai-mcp
+  labels:
+    app: google-workspace-mcp
+    component: mcp-server
+spec:
+  type: ClusterIP
+  selector:
+    app: google-workspace-mcp
+  ports:
+    - name: http
+      port: 8000
+      targetPort: 8000
+      protocol: TCP

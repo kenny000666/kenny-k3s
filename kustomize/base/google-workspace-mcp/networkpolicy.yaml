@@ -1,0 +1,44 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: google-workspace-mcp
+  namespace: ai-mcp
+  labels:
+    app: google-workspace-mcp
+    component: mcp-server
+spec:
+  podSelector:
+    matchLabels:
+      app: google-workspace-mcp
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    - from:
+        # namespaceSelector and podSelector in the same element are ANDed:
+        # only app=zeroclaw-personal pods in the ai-agents namespace.
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ai-agents
+          podSelector:
+            matchLabels:
+              app: zeroclaw-personal
+      ports:
+        - protocol: TCP
+          port: 8000
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - protocol: UDP
+          port: 53
+        - protocol: TCP
+          port: 53
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+      ports:
+        - protocol: TCP
+          port: 443
